@@ -44,7 +44,8 @@ QFileExists <- function(filename, show.warning = TRUE, company.token = NA, docum
 #' Opens a Connection
 #'
 #' Opens a connection for either reading OR writing to a file of a given name.
-#' In the reading case, it opens a stream to the file in the Displayr Cloud Drive.
+#' For reads, it opens a stream to the file in the Displayr Cloud Drive.
+#' When a Chat turn authenticates the read, it downloads the file to a temporary file first.
 #' In the writing case, it opens a temporary file for writing to and uploads this to the Displayr Cloud Drive on close.
 #' Note that writing to a file which already exists will overwrite that file's contents.
 #' For more documentation on this function's parameters, see R documentation for opening connections.
@@ -60,7 +61,7 @@ QFileExists <- function(filename, show.warning = TRUE, company.token = NA, docum
 #' @param company.token Use this if you need to read from a different company's Displayr Cloud Drive. You need to contact Support to get this token.
 #' @inheritParams QFileExists
 #'
-#' @return A curl connection (read) or a file connection (write)
+#' @return A read or write connection.
 #'
 #' @importFrom curl curl new_handle handle_setheaders
 #' @importFrom httr POST upload_file add_headers handle
@@ -81,14 +82,30 @@ QFileOpen <- function(filename, open = "r", blocking = TRUE,
     {
         client.id <- getClientId()
         api.root <- getApiRoot()
+        uri <- paste0(api.root, "?filename=", URLencode(filename, TRUE))
+        agent.token <- if (missing(company.token)) getAgentToken() else ""
+        if (nzchar(agent.token))
+        {
+            # The curl connection discards HTTP error bodies, so capture the status and body in one GET.
+            tmpfile <- tempfile()
+            on.exit(unlink(tmpfile))
+            getDataMartFile(uri, agent.token, dataMartHeaders(company.secret, project.secret, client.id), tmpfile)
+            con <- file(tmpfile, open = mode)
+            class(con) <- c("qreadcon", class(con))
+            attr(con, "tmpfile") <- tmpfile
+            # Wrappers such as gzcon can close the file without dispatching close.qreadcon.
+            reg.finalizer(attr(con, "conn_id"), finalizeDataMartConnection(as.integer(con), tmpfile), onexit = TRUE)
+            on.exit(NULL)
+            return(con)
+        }
+
         h <- new_handle()
         handle_setheaders(h,
             "X-Q-Company-Secret" = company.secret,
             "X-Q-Project-Secret" = project.secret,
             "X-Q-Project-ID" = client.id
         )
-        uri <- paste0(api.root, "?filename=", URLencode(filename, TRUE))
-        con <- tryCatch(curl(uri, open=mode, handle=h), error=function(c) c)
+        con <- tryCatch(curl(uri, open = mode, handle = h), error = identity)
         if (inherits(con, "condition")) {
             problem <- conditionMessage(con)
             if (problem == "HTTP error 404.")
@@ -132,6 +149,29 @@ QFileOpen <- function(filename, open = "r", blocking = TRUE,
     else
     {
         stop("Invalid mode - please use either 'r', 'rb','w' or 'wb'.")
+    }
+}
+
+#' @export
+#' @noRd
+close.qreadcon <- function(con, ...)
+{
+    on.exit(unlink(attr(con, "tmpfile")))
+    close.connection(con, ...)
+}
+
+finalizeDataMartConnection <- function(id, tmpfile)
+{
+    force(id)
+    force(tmpfile)
+    function(pointer)
+    {
+        if (!file.exists(tmpfile))
+            return(invisible(NULL))
+        con <- tryCatch(getConnection(id), error = function(e) NULL)
+        if (identical(attr(con, "conn_id"), pointer))
+            tryCatch(close.connection(con), error = function(e) NULL)
+        unlink(tmpfile)
     }
 }
 
@@ -182,6 +222,41 @@ close.qpostcon = function(con, ...)
     invisible()
 }
 
+#' Download a Chat upload
+#'
+#' Downloads a file attached to Chat. This requires R code run by the Displayr
+#' AI assistant during a Chat turn.
+#'
+#' @param upload.id The upload ID (a GUID).
+#' @return A raw vector containing the file bytes.
+#' @export
+QDownload <- function(upload.id)
+{
+    agent.token <- getAgentToken()
+    if (!nzchar(agent.token))
+        stop("QDownload requires R code run by the Displayr AI assistant during a Chat turn.", call. = FALSE)
+
+    invalid.id <- "400: Supply a valid Chat upload ID (a GUID)."
+    if (missing(upload.id) || !is.character(upload.id) || length(upload.id) != 1L ||
+        is.na(upload.id) || !nzchar(upload.id))
+        stop(invalid.id, call. = FALSE)
+
+    res <- getWithAgentToken(getApiRoot("Download"), agent.token, c("X-Displayr-Upload-Id" = upload.id))
+    status <- res$status_code
+    if (status == 200)
+        return(content(res, as = "raw"))
+
+    message <- switch(as.character(status),
+        "400" = invalid.id,
+        "401" = "401: Displayr did not accept the agent token for this Chat turn.",
+        "404" = paste0("404: The Chat upload is unavailable. It may have expired after one month, ",
+                       "the upload may be unfinished, or it may belong to another company."),
+        "429" = "429: Chat uploads are limited to 120 requests per minute per user. Please try again shortly.",
+        paste("Could not download the Chat upload. HTTP status", status)
+    )
+    stop(message, call. = FALSE)
+}
+
 #' Loads an object
 #'
 #' Loads an *.csv, *.rds, *.xlsx, or *.sav file from the Displayr Cloud Drive and
@@ -209,13 +284,11 @@ QLoadData <- function(filename, company.token = NA, document.token = NA,...)
     project.secret <- if (missing(document.token)) getProjectSecret() else document.token
     client.id <- getClientId()
     api.root <- getApiRoot()
-    res <- try(GET(paste0(api.root, "?filename=", URLencode(filename, TRUE)),
-               config=add_headers("X-Q-Company-Secret" = company.secret,
-                                  "X-Q-Project-Secret" = project.secret,
-                                  "X-Q-Project-ID" = client.id),
-               write_disk(tmpfile, overwrite = TRUE)))
-
+    agent.token <- if (missing(company.token)) getAgentToken() else ""
+    uri <- paste0(api.root, "?filename=", URLencode(filename, TRUE))
     on.exit(if(file.exists(tmpfile)) file.remove(tmpfile))
+
+    res <- getDataMartFile(uri, agent.token, dataMartHeaders(company.secret, project.secret, client.id), tmpfile)
 
     msg <- paste0("Sorry, there was an issue connecting to your Displayr Cloud Drive. ",
                   "Please try again later or contact support.")
@@ -506,13 +579,11 @@ qLoadImage <- function(filename, company.token = NA, document.token = NA)
     project.secret <- if (missing(document.token)) getProjectSecret() else document.token
     client.id <- getClientId()
     api.root <- getApiRoot()
-    res <- try(GET(paste0(api.root, "?filename=", URLencode(filename, TRUE)),
-                   config=add_headers("X-Q-Company-Secret" = company.secret,
-                                      "X-Q-Project-Secret" = project.secret,
-                                      "X-Q-Project-ID" = client.id),
-                   write_disk(tmpfile, overwrite = TRUE)))
-
+    agent.token <- if (missing(company.token)) getAgentToken() else ""
+    uri <- paste0(api.root, "?filename=", URLencode(filename, TRUE))
     on.exit(if(file.exists(tmpfile)) file.remove(tmpfile))
+
+    res <- getDataMartFile(uri, agent.token, dataMartHeaders(company.secret, project.secret, client.id), tmpfile)
 
     if (inherits(res, "try-error") || res$status_code != 200)
         stopBadRequest(res, "Could not load file.")
@@ -566,6 +637,53 @@ getProjectSecret <- function()
         # but it could have been stored by QServer in user secrets which are copied into userSecrets by older R servers.
         get0("userSecrets", mode = "list", ifnotfound = NULL)[["projectSecret"]] %||%
         ""
+}
+
+getAgentToken <- function()
+{
+    token <- get0("agentToken", envir = .GlobalEnv, mode = "character", inherits = FALSE)
+    if (isTRUE(nzchar(token, keepNA = TRUE)))
+        return(token)
+    token <- get0("userSecrets", envir = .GlobalEnv, mode = "list", inherits = FALSE)[["agentToken"]]
+    if (is.character(token) && isTRUE(nzchar(token, keepNA = TRUE))) token else ""
+}
+
+getWithAgentToken <- function(uri, agent.token, headers, ...)
+{
+    config <- add_headers("Authorization" = paste("Bearer", agent.token), .headers = headers)
+    tryCatch(
+        GET(uri, config, httr::config(followlocation = FALSE, verbose = FALSE), ...),
+        error = function(e) stop("Could not connect to Displayr. Please try again later.", call. = FALSE)
+    )
+}
+
+dataMartHeaders <- function(company.secret, project.secret, client.id)
+    c("X-Q-Company-Secret" = company.secret, "X-Q-Project-Secret" = project.secret, "X-Q-Project-ID" = client.id)
+
+getDataMartFile <- function(uri, agent.token, headers, tmpfile)
+{
+    output <- write_disk(tmpfile, overwrite = TRUE)
+    if (!nzchar(agent.token))
+        return(try(GET(uri, config = add_headers(.headers = headers), output)))
+
+    res <- getWithAgentToken(uri, agent.token, headers, output)
+    if (res$status_code == 200)
+        return(res)
+
+    if (res$status_code == 404)
+    {
+        type <- res$headers[["content-type"]] %||% ""
+        if (startsWith(tolower(type), "text/plain"))
+        {
+            reason <- tryCatch(trimws(content(res, as = "text")), error = function(e) "")
+            if (isTRUE(nzchar(reason, keepNA = TRUE)))
+                stop(gsub(agent.token, "[redacted]", reason, fixed = TRUE), call. = FALSE)
+        }
+        stop("This file may not exist in the Displayr Cloud Drive or you may not have permission to access it.",
+             call. = FALSE)
+    }
+
+    stop("Could not read from Displayr Cloud Drive. HTTP status ", res$status_code, ".", call. = FALSE)
 }
 
 #' Gets region from the environment and builds the api root. Throws an error if not found.
