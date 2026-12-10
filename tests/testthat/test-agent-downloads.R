@@ -159,7 +159,8 @@ test_that("Drive mutations and share requests do not send an agent token", {
     response <- function(url, config, ...) {
         expect_false("Authorization" %in% names(config$headers))
         expect_identical(config$headers[["X-Q-Company-Secret"]], "test-company-secret")
-        structure(list(status_code = 200L, url = url, content = charToRaw('{"sharingUrl":"https://example.com/file"}'),
+        structure(list(status_code = 200L, url = url,
+                       content = charToRaw("{\"sharingUrl\":\"https://example.com/file\"}"),
                        headers = list("Content-Type" = "application/json")), class = "response")
     }
     local_mocked_bindings(POST = response, DELETE = response)
