@@ -89,7 +89,7 @@ UploadMetricToFactbase <- function(data, token, name=NULL, mode="replace_all", a
             stop("The first column in 'data' must contain the metric and be numeric, or if there is no metric then the first column must be called `When` and contain date/time data")  #nolint
     }
     metric_name <- if (is.null(name)) column_names[1] else name
-    dimension_columns <- (when_column+1):length(column_names)
+    dimension_columns <- seq_along(column_names)[-seq_len(when_column)]
     time_dimension <- list(
         list(
             name="_When",
