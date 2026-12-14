@@ -88,15 +88,10 @@ QFileOpen <- function(filename, open = "r", blocking = TRUE,
         {
             # The curl connection discards HTTP error bodies, so capture the status and body in one GET.
             tmpfile <- tempfile()
+            # On Linux the open connection keeps an unlinked file readable. On Windows R cleans it up at session exit.
             on.exit(unlink(tmpfile))
             getDataMartFile(uri, agent.token, dataMartHeaders(company.secret, project.secret, client.id), tmpfile)
-            con <- file(tmpfile, open = mode)
-            class(con) <- c("qreadcon", class(con))
-            attr(con, "tmpfile") <- tmpfile
-            # Wrappers such as gzcon can close the file without dispatching close.qreadcon.
-            reg.finalizer(attr(con, "conn_id"), finalizeDataMartConnection(as.integer(con), tmpfile), onexit = TRUE)
-            on.exit(NULL)
-            return(con)
+            return(file(tmpfile, open = mode))
         }
 
         h <- new_handle()
@@ -149,29 +144,6 @@ QFileOpen <- function(filename, open = "r", blocking = TRUE,
     else
     {
         stop("Invalid mode - please use either 'r', 'rb','w' or 'wb'.")
-    }
-}
-
-#' @export
-#' @noRd
-close.qreadcon <- function(con, ...)
-{
-    on.exit(unlink(attr(con, "tmpfile")))
-    close.connection(con, ...)
-}
-
-finalizeDataMartConnection <- function(id, tmpfile)
-{
-    force(id)
-    force(tmpfile)
-    function(pointer)
-    {
-        if (!file.exists(tmpfile))
-            return(invisible(NULL))
-        con <- tryCatch(getConnection(id), error = function(e) NULL)
-        if (identical(attr(con, "conn_id"), pointer))
-            tryCatch(close.connection(con), error = function(e) NULL)
-        unlink(tmpfile)
     }
 }
 
