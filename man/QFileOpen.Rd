@@ -37,11 +37,12 @@ To reference a file in a subdirectory, use double backslashes after each folder 
 \item{document.token}{Reserved.}
 }
 \value{
-A curl connection (read) or a file connection (write)
+A read or write connection.
 }
 \description{
 Opens a connection for either reading OR writing to a file of a given name.
-In the reading case, it opens a stream to the file in the Displayr Cloud Drive.
+For reads, it opens a stream to the file in the Displayr Cloud Drive.
+When a Chat turn authenticates the read, it downloads the file to a temporary file first.
 In the writing case, it opens a temporary file for writing to and uploads this to the Displayr Cloud Drive on close.
 Note that writing to a file which already exists will overwrite that file's contents.
 For more documentation on this function's parameters, see R documentation for opening connections.
