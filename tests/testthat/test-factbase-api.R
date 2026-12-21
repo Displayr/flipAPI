@@ -143,6 +143,51 @@ test_that("UploadMetricToFactbase() can handle pre-aggregated data and use the `
     )
 })
 
+test_that("UploadMetricToFactbase() can handle no label dimensions", {
+    expected_json <- '{
+ "metric": {
+ "name": "Explicit metric name",
+"valueType": "real",
+"aggregation": "sum",
+"timeAggregation": null,
+"showAsPercentage": false,
+"definition": "fake definition",
+"hyperlink": "https://fake.example.com",
+"owner": "bob.jones@example.com" 
+},
+"update": "replace_all",
+"dimensions": [
+ {
+ "name": "_When",
+"dimensionType": "period_type_in_table_name",
+"valueType": "datetime",
+"unique": false,
+"valueForTheseObservations": "Day" 
+} 
+],
+"data": [
+ [
+    1681776000000 
+],
+[
+    1681862400000 
+] 
+] 
+}'
+    expect_json_httrPOST(url_path="fact", expected_json)
+    UploadMetricToFactbase(
+        data=data.frame(
+            When= as.POSIXct(c("2023-04-18", "2023-04-19"), "%Y-%m-%d", tz="UTC")),
+        token="fake-token",
+        name="Explicit metric name",
+        period_type="day",
+        aggregation="sum",
+        definition="fake definition",
+        hyperlink="https://fake.example.com",
+        owner="bob.jones@example.com"
+    )
+})
+
 test_that("UploadRelationshipToFactbase() produces correct JSON", {
     expected_json <- '{
  "relationship": {
@@ -376,6 +421,12 @@ test_that("truncate_too_large_data*() can truncate", {
     df <- data.frame(dog=1:3, cat=2:4)
     truncated <- truncate_too_large_data(df, 5)
     expect_equal(truncated, data.frame(dog=1:2, cat=2:3))
+})
+
+test_that("truncate_too_large_data*() keeps a one-column data.frame", {
+    df <- data.frame(dog=1:6)
+    truncated <- truncate_too_large_data(df, 5)
+    expect_equal(truncated, data.frame(dog=1:5))
 })
 
 test_that("validate_aggregation() works in a simple case", {

@@ -89,7 +89,7 @@ UploadMetricToFactbase <- function(data, token, name=NULL, mode="replace_all", a
             stop("The first column in 'data' must contain the metric and be numeric, or if there is no metric then the first column must be called `When` and contain date/time data")  #nolint
     }
     metric_name <- if (is.null(name)) column_names[1] else name
-    dimension_columns <- (when_column+1):length(column_names)
+    dimension_columns <- seq_along(column_names)[-seq_len(when_column)]
     time_dimension <- list(
         list(
             name="_When",
@@ -266,7 +266,7 @@ truncate_too_large_data <- function (df, max_data_points=1e4) {
         return(df)
     message(paste('Truncated data for display, but all', nrows, 'rows have been uploaded to Factbase'))
     nrows_to_keep <- floor(max_data_points / ncols)
-    df[1:nrows_to_keep, ]
+    df[seq_len(nrows_to_keep), , drop = FALSE]
 }
 
 #' Upload a relationship to Factbase.
