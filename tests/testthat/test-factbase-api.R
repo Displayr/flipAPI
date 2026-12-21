@@ -423,6 +423,12 @@ test_that("truncate_too_large_data*() can truncate", {
     expect_equal(truncated, data.frame(dog=1:2, cat=2:3))
 })
 
+test_that("truncate_too_large_data*() keeps a one-column data.frame", {
+    df <- data.frame(dog=1:6)
+    truncated <- truncate_too_large_data(df, 5)
+    expect_equal(truncated, data.frame(dog=1:5))
+})
+
 test_that("validate_aggregation() works in a simple case", {
     c(aggregation, distinct_by) %<-% validate_aggregation('sum', data.frame())
     expect_equal(aggregation, 'sum')
