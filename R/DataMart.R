@@ -263,7 +263,7 @@ QUpload <- function(filename)
     upload.name <- enc2utf8(basename(filename))
 
     # Repeating this is safe because an abandoned session expires unused.
-    session <- postUploadSession("Create", "start the upload", "UploadUrl", agent.token,
+    session <- postUploadSession("Create", "start the upload", c("UploadUrl", "SessionId"), agent.token,
                                  list(OriginalFileName = upload.name), repeatable = TRUE)
     uploadFileInBlocks(filename, session$UploadUrl, session$LeaseId,
                        guess_type(upload.name, empty = "application/octet-stream"))
@@ -707,12 +707,12 @@ getRetryDelay <- function(res, attempt)
     if (isTRUE(requested >= 0)) min(requested, 60) else 2 ^ (attempt - 1)
 }
 
-#' Calls an upload session endpoint and returns its reply, which must have the given field.
+#' Calls an upload session endpoint and returns its reply, which must have the given fields.
 #'
 #' @importFrom httr add_headers content
 #' @importFrom RJSONIO toJSON
 #' @noRd
-postUploadSession <- function(action, stage, field, agent.token, body, repeatable)
+postUploadSession <- function(action, stage, fields, agent.token, body, repeatable)
 {
     res <- requestWithRetry("POST", getApiRoot(paste0("UploadSession/", action)),
                             add_headers("Authorization" = paste("Bearer", agent.token),
@@ -721,7 +721,7 @@ postUploadSession <- function(action, stage, field, agent.token, body, repeatabl
     checkUploadResponse(res, stage, agent.token)
     # A parsing error could quote the reply, which holds a signed URL.
     reply <- tryCatch(content(res, as = "parsed", type = "application/json"), error = function(e) NULL)
-    if (!is.list(reply) || is.null(reply[[field]]))
+    if (!is.list(reply) || any(vapply(reply[fields], is.null, NA)))
         stop("Could not ", stage, ": Displayr sent an unexpected reply.", call. = FALSE)
     reply
 }

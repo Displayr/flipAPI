@@ -146,6 +146,21 @@ test_that("QUpload retries every stage after a rate limit, but only starting and
     expect_identical(stagesOf(requests()), c("Create", "block", "blocklist", "KeepUpload"))
 })
 
+test_that("QUpload sends nothing more when the first reply lacks a field that it needs", {
+    localGlobal("agentToken", "test-agent-token")
+    for (reply in c("{\"UploadUrl\": \"unused\"}", "{\"SessionId\": \"unused\"}",
+                    "{\"UploadUrl\": \"unused\", \"SessionId\": null}"))
+    {
+        attempts <- 0L
+        local_mocked_bindings(VERB = function(...) {
+            attempts <<- attempts + 1L
+            structure(list(status_code = 200L, content = charToRaw(reply)), class = "response")
+        })
+        expect_error(QUpload(localUploadFile()), "start the upload: Displayr sent an unexpected reply")
+        expect_identical(attempts, 1L)
+    }
+})
+
 test_that("A connection error is retried only when the request is repeatable", {
     attempts <- 0L
     local_mocked_bindings(getRetryDelay = function(...) 0, VERB = function(...) {
