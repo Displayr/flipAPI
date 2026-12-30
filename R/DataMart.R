@@ -198,8 +198,8 @@ close.qpostcon = function(con, ...)
 
 #' Download a Chat upload
 #'
-#' Downloads a file attached to Chat. This requires R code run by the Displayr
-#' AI assistant during a Chat turn.
+#' Downloads a file attached to Chat or uploaded by \code{\link{QUpload}}. This
+#' requires R code run by the Displayr AI assistant during a Chat turn.
 #'
 #' @param upload.id The upload ID (a GUID).
 #' @return A raw vector containing the file bytes.
@@ -673,13 +673,11 @@ getWithAgentToken <- function(uri, agent.token, headers, ...)
     )
 }
 
-#' Makes a request, retrying temporary failures.
+#' Makes a request, retrying temporary failures. Errors leave out the request, which may hold a secret.
 #'
-#' httr::RETRY() can't retry only some failures, and obeys Retry-After only while printing its progress.
+#' httr::RETRY() always retries connection errors, and obeys Retry-After only while printing its progress.
 #'
-#' @param repeatable Whether the request may be sent again when the first may have been processed. If not, it is
-#'   retried only after a rate limit, which is applied before processing.
-#' @return The response. Errors never include the request, whose URL or headers may hold a secret.
+#' @param repeatable If FALSE, retries only after a rate limit, when the request can't have been processed.
 #'
 #' @importFrom httr VERB
 #' @noRd
@@ -700,7 +698,7 @@ requestWithRetry <- function(verb, uri, ..., repeatable)
     res
 }
 
-#' Seconds to wait before the next attempt: what the server asks for, up to a minute, or else 1, 2, 4...
+#' Seconds to wait before the next attempt: Retry-After if it is a number of seconds, up to a minute, or else 1, 2, 4...
 #'
 #' @noRd
 getRetryDelay <- function(res, attempt)
@@ -765,7 +763,7 @@ checkUploadResponse <- function(res, stage, agent.token = "")
     if (status %in% c(200L, 201L))
         return(invisible())
 
-    # Only Displayr's own replies are shown, as storage errors can describe the signed URL.
+    # Only Displayr's reasons for refusing a request (below 500) are shown. Storage errors can describe the signed URL.
     reason <- if (nzchar(agent.token) && status < 500L) getPlainTextReason(res, agent.token) else ""
     if (!nzchar(reason))
         reason <- switch(as.character(status),

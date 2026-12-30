@@ -13,6 +13,6 @@ QDownload(upload.id)
 A raw vector containing the file bytes.
 }
 \description{
-Downloads a file attached to Chat. This requires R code run by the Displayr
-AI assistant during a Chat turn.
+Downloads a file attached to Chat or uploaded by \code{\link{QUpload}}. This
+requires R code run by the Displayr AI assistant during a Chat turn.
 }
