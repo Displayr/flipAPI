@@ -43,17 +43,35 @@ upload.app$put("/blob", function(req, res) res$set_status(201L)$send(""))
 upload.app$post("/api/UploadSession/KeepUpload/", function(req, res) {
     res$send_json(list(UploadId = req$app$locals$ids$upload), auto_unbox = TRUE)
 })
-upload.server <- webfakes::local_app_process(upload.app)
+
+# webfakes::local_app_process() allows three seconds for the process to start, which a busy machine can exceed.
+startUploadServer <- function(envir = parent.frame())
+{
+    process <- callr::r_session$new(wait_timeout = 60000)
+    withr::defer(process$kill(), envir = envir)
+    process$call(function(app) {
+        library(webfakes)
+        app$listen(opts = server_opts(remote = TRUE))
+    }, list(upload.app))
+    process$poll_process(60000)
+    started <- process$read()
+    if (is.null(started))
+        stop("The mock server did not start within a minute.")
+    if (!is.list(started$message))
+        stop("The mock server did not start.\n", paste(c(format(started$error), started$stderr), collapse = "\n"))
+    paste0("http://127.0.0.1:", started$message$port)
+}
+upload.server <- startUploadServer()
 
 # Sends QUpload to the server for the rest of the test. `failures` maps a stage to the statuses that its first
-# requests return. Returns a function that gives the recorded requests.
+# requests return, or to 200 to make every reply malformed. Returns a function that gives the recorded requests.
 localUploadServer <- function(failures = list(), direct = FALSE, envir = parent.frame())
 {
-    httr::POST(upload.server$url("/reset"), body = serialize(list(failures = failures, direct = direct), NULL),
+    httr::POST(paste0(upload.server, "/reset"), body = serialize(list(failures = failures, direct = direct), NULL),
                encode = "raw", httr::content_type("application/octet-stream"))
-    local_mocked_bindings(getApiRoot = function(endpoint) upload.server$url(paste0("/api/", endpoint, "/")),
+    local_mocked_bindings(getApiRoot = function(endpoint) paste0(upload.server, "/api/", endpoint, "/"),
                           getRetryDelay = function(...) 0, .env = envir)
-    function() unserialize(httr::content(httr::GET(upload.server$url("/log")), as = "raw"))
+    function() unserialize(httr::content(httr::GET(paste0(upload.server, "/log")), as = "raw"))
 }
 
 localUploadFile <- function(bytes = as.raw(1:10), name = "image 1.png", envir = parent.frame())
