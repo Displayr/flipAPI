@@ -1,4 +1,7 @@
 MAX.FILENAME.LENGTH <- 100L
+MAX.UPLOAD.ATTEMPTS <- 5L
+# Matches the Displayr frontend.
+UPLOAD.BLOCK.BYTES <- 8L * 1024L * 1024L
 
 #' Check if a file exists
 #'
@@ -196,8 +199,8 @@ close.qpostcon = function(con, ...)
 
 #' Download a Chat upload
 #'
-#' Downloads a file attached to Chat. This requires R code run by the Displayr
-#' AI assistant during a Chat turn.
+#' Downloads a file attached to Chat or uploaded by \code{\link{QUpload}}. This
+#' requires R code run by the Displayr AI assistant during a Chat turn.
 #'
 #' @param upload.id The upload ID (a GUID).
 #' @return A raw vector containing the file bytes.
@@ -227,6 +230,46 @@ QDownload <- function(upload.id)
         paste("Could not download the Chat upload. HTTP status", status)
     )
     stop(message, call. = FALSE)
+}
+
+#' Upload a file to Displayr
+#'
+#' Uploads a local file so it can be added to a Displayr document. Requires a
+#' Displayr agent token with write access.
+#'
+#' @param filename Path to the local file to upload, as a character string.
+#' @return The upload ID (a GUID) as a character string. Use it with QScript
+#'   functions that accept an upload ID or with \code{\link{QDownload}}. The upload
+#'   is available to the company for about one month.
+#' @examples
+#' \dontrun{
+#' unzip("slides.pptx", files = "ppt/media/image1.png", exdir = tempdir())
+#' QUpload(file.path(tempdir(), "ppt/media/image1.png"))
+#' }
+#' @importFrom flipU StopForUserError
+#' @importFrom mime guess_type
+#' @export
+QUpload <- function(filename)
+{
+    agent.token <- getAgentToken()
+    if (!nzchar(agent.token))
+        stop("No Displayr agent token was found. QUpload requires a token with write access.", call. = FALSE)
+
+    if (missing(filename) || !is.character(filename) || length(filename) != 1L || is.na(filename) || !nzchar(filename))
+        StopForUserError("Supply the path of one file to upload.")
+    if (!file.exists(filename) || dir.exists(filename))
+        StopForUserError("Could not find a file to upload at '", filename, "'.")
+    upload.name <- enc2utf8(basename(filename))
+
+    # An abandoned session expires, so it is safe to start another.
+    session <- postUploadSession("Create", "start the upload", c("UploadUrl", "SessionId"), agent.token,
+                                 list(OriginalFileName = upload.name), repeatable = TRUE)
+    uploadFileInBlocks(filename, session$UploadUrl, session$LeaseId,
+                       guess_type(upload.name, empty = "application/octet-stream"))
+    # Finishing closes the session. A retry could fail after a successful first attempt.
+    upload <- postUploadSession("KeepUpload", "finish the upload", "UploadId", agent.token,
+                                list(SessionId = session$SessionId), repeatable = FALSE)
+    upload$UploadId
 }
 
 #' Loads an object
@@ -629,6 +672,126 @@ getWithAgentToken <- function(uri, agent.token, headers, ...)
     )
 }
 
+#' Makes a request, retrying temporary failures. Errors leave out the request, which may hold a secret.
+#'
+#' httr::RETRY() always retries connection errors, and obeys Retry-After only while printing its progress.
+#'
+#' @param repeatable If FALSE, retries only after a rate limit, when the request can't have been processed.
+#'
+#' @importFrom httr VERB
+#' @noRd
+requestWithRetry <- function(verb, uri, ..., repeatable)
+{
+    temporary <- if (repeatable) c(408L, 429L, 500L, 502L, 503L, 504L) else 429L
+    for (attempt in seq_len(MAX.UPLOAD.ATTEMPTS))
+    {
+        res <- tryCatch(VERB(verb, uri, httr::config(followlocation = FALSE, verbose = FALSE), ...),
+                        error = function(e) NULL)
+        retry <- if (is.null(res)) repeatable else res$status_code %in% temporary
+        if (!retry || attempt == MAX.UPLOAD.ATTEMPTS)
+            break
+        Sys.sleep(getRetryDelay(res, attempt))
+    }
+    if (is.null(res))
+        stop("Could not connect to Displayr to upload the file. Please try again later.", call. = FALSE)
+    res
+}
+
+#' Caps a nonnegative Retry-After delay at 60 seconds. Otherwise waits 1, 2, 4, ... seconds.
+#'
+#' @noRd
+getRetryDelay <- function(res, attempt)
+{
+    requested <- suppressWarnings(as.numeric(res$headers[["retry-after"]]))
+    if (isTRUE(requested >= 0)) min(requested, 60) else 2 ^ (attempt - 1)
+}
+
+#' Calls an upload session endpoint and returns its reply, which must have the given fields.
+#'
+#' @importFrom httr add_headers content
+#' @importFrom RJSONIO toJSON
+#' @noRd
+postUploadSession <- function(action, stage, fields, agent.token, body, repeatable)
+{
+    res <- requestWithRetry("POST", getApiRoot(paste0("UploadSession/", action)),
+                            add_headers("Authorization" = paste("Bearer", agent.token),
+                                        "Content-Type" = "application/json"),
+                            body = toJSON(body), encode = "raw", repeatable = repeatable)
+    checkUploadResponse(res, stage, agent.token)
+    # A parsing error could quote the reply, which holds a signed URL.
+    reply <- tryCatch(content(res, as = "parsed", type = "application/json"), error = function(e) NULL)
+    if (!is.list(reply) || any(vapply(reply[fields], is.null, NA)))
+        stop("Could not ", stage, ": Displayr sent an unexpected reply.", call. = FALSE)
+    reply
+}
+
+#' Sends a file to an upload session's URL one block at a time, so that only one block is in memory.
+#'
+#' The URL authorizes the writes by itself and may be outside Displayr, so the agent token must not be sent to it.
+#'
+#' @importFrom httr add_headers
+#' @noRd
+uploadFileInBlocks <- function(filename, upload.url, lease.id, mime.type)
+{
+    .put <- function(query, body, ...) {
+        separator <- if (grepl("?", upload.url, fixed = TRUE)) "&" else "?"
+        res <- requestWithRetry("PUT", paste0(upload.url, separator, query),
+                                add_headers(.headers = c("x-ms-lease-id" = lease.id, ...)),
+                                body = body, encode = "raw", repeatable = TRUE)
+        checkUploadResponse(res, "send the file")
+    }
+
+    con <- file(filename, open = "rb")
+    on.exit(close(con))
+    block.ids <- character(0L)
+    while (length(block <- readBin(con, "raw", UPLOAD.BLOCK.BYTES)) > 0L)
+    {
+        # Block IDs must be base64 strings of equal length, which eight digits already are.
+        block.id <- sprintf("%08d", length(block.ids))
+        .put(paste0("comp=block&blockid=", block.id), block, "Content-Type" = "application/octet-stream")
+        block.ids <- c(block.ids, block.id)
+    }
+    block.list <- paste0("<?xml version=\"1.0\" encoding=\"utf-8\"?><BlockList>",
+                         paste(sprintf("<Latest>%s</Latest>", block.ids), collapse = ""), "</BlockList>")
+    .put("comp=blocklist", block.list, "Content-Type" = "application/xml", "x-ms-blob-content-type" = mime.type)
+}
+
+checkUploadResponse <- function(res, stage, agent.token = "")
+{
+    status <- res$status_code
+    if (status %in% c(200L, 201L))
+        return(invisible())
+
+    # Show plain-text reasons from Displayr API responses below HTTP 500. Storage errors can expose the signed URL.
+    reason <- if (nzchar(agent.token) && status < 500L) getPlainTextReason(res, agent.token) else ""
+    if (!nzchar(reason))
+        reason <- switch(as.character(status),
+            "401" = "The upload request could not be authenticated.",
+            "403" = ,
+            "404" = ,
+            "410" = ,
+            "412" = "Displayr refused access to the upload, or it has expired.",
+            "413" = "The file is too large.",
+            "429" = "There were too many requests. Please try again shortly.",
+            "Please try again later."
+        )
+    stop("Could not ", stage, ". HTTP status ", status, ": ", reason, call. = FALSE)
+}
+
+#' Gets the reason that Displayr gave for refusing a request, or an empty string.
+#'
+#' @noRd
+getPlainTextReason <- function(res, agent.token)
+{
+    type <- res$headers[["content-type"]] %||% ""
+    if (!startsWith(tolower(type), "text/plain"))
+        return("")
+    reason <- tryCatch(trimws(content(res, as = "text")), error = function(e) "")
+    if (!isTRUE(nzchar(reason, keepNA = TRUE)))
+        return("")
+    gsub(agent.token, "[redacted]", reason, fixed = TRUE)
+}
+
 dataMartHeaders <- function(company.secret, project.secret, client.id)
     c("X-Q-Company-Secret" = company.secret, "X-Q-Project-Secret" = project.secret, "X-Q-Project-ID" = client.id)
 
@@ -644,13 +807,9 @@ getDataMartFile <- function(uri, agent.token, headers, tmpfile)
 
     if (res$status_code == 404)
     {
-        type <- res$headers[["content-type"]] %||% ""
-        if (startsWith(tolower(type), "text/plain"))
-        {
-            reason <- tryCatch(trimws(content(res, as = "text")), error = function(e) "")
-            if (isTRUE(nzchar(reason, keepNA = TRUE)))
-                stop(gsub(agent.token, "[redacted]", reason, fixed = TRUE), call. = FALSE)
-        }
+        reason <- getPlainTextReason(res, agent.token)
+        if (nzchar(reason))
+            stop(reason, call. = FALSE)
         stop("This file may not exist in the Displayr Cloud Drive or you may not have permission to access it.",
              call. = FALSE)
     }
