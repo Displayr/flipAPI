@@ -1,5 +1,6 @@
 MAX.FILENAME.LENGTH <- 100L
 MAX.UPLOAD.ATTEMPTS <- 5L
+# Matches the Displayr frontend.
 UPLOAD.BLOCK.BYTES <- 8L * 1024L * 1024L
 
 #' Check if a file exists
