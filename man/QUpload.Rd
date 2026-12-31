@@ -2,23 +2,21 @@
 % Please edit documentation in R/DataMart.R
 \name{QUpload}
 \alias{QUpload}
-\title{Upload a file from a Chat turn}
+\title{Upload a file to Displayr}
 \usage{
 QUpload(filename)
 }
 \arguments{
-\item{filename}{character string. Path of the file to upload. The upload keeps
-the file's name, without its folder.}
+\item{filename}{Path to the local file to upload, as a character string.}
 }
 \value{
-The upload ID (a GUID) as a character string. Pass it to QScript
-  functions that accept an upload ID, or to \code{\link{QDownload}}. The upload
+The upload ID (a GUID) as a character string. Use it with QScript
+  functions that accept an upload ID or with \code{\link{QDownload}}. The upload
   is available to the company for about one month.
 }
 \description{
-Uploads a file created by R code, such as an image extracted from a
-PowerPoint attachment, so that it can be added to the document. This requires
-R code run by the Displayr AI assistant during a Chat turn.
+Uploads a local file so it can be added to a Displayr document. Requires a
+Displayr agent token with write access.
 }
 \examples{
 \dontrun{

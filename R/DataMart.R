@@ -231,16 +231,14 @@ QDownload <- function(upload.id)
     stop(message, call. = FALSE)
 }
 
-#' Upload a file from a Chat turn
+#' Upload a file to Displayr
 #'
-#' Uploads a file created by R code, such as an image extracted from a
-#' PowerPoint attachment, so that it can be added to the document. This requires
-#' R code run by the Displayr AI assistant during a Chat turn.
+#' Uploads a local file so it can be added to a Displayr document. Requires a
+#' Displayr agent token with write access.
 #'
-#' @param filename character string. Path of the file to upload. The upload keeps
-#'   the file's name, without its folder.
-#' @return The upload ID (a GUID) as a character string. Pass it to QScript
-#'   functions that accept an upload ID, or to \code{\link{QDownload}}. The upload
+#' @param filename Path to the local file to upload, as a character string.
+#' @return The upload ID (a GUID) as a character string. Use it with QScript
+#'   functions that accept an upload ID or with \code{\link{QDownload}}. The upload
 #'   is available to the company for about one month.
 #' @examples
 #' \dontrun{
@@ -254,7 +252,7 @@ QUpload <- function(filename)
 {
     agent.token <- getAgentToken()
     if (!nzchar(agent.token))
-        stop("QUpload requires R code run by the Displayr AI assistant during a Chat turn.", call. = FALSE)
+        stop("No Displayr agent token was found. QUpload requires a token with write access.", call. = FALSE)
 
     if (missing(filename) || !is.character(filename) || length(filename) != 1L || is.na(filename) || !nzchar(filename))
         StopForUserError("Supply the path of one file to upload.")
@@ -262,12 +260,12 @@ QUpload <- function(filename)
         StopForUserError("Could not find a file to upload at '", filename, "'.")
     upload.name <- enc2utf8(basename(filename))
 
-    # Repeating this is safe because an abandoned session expires unused.
+    # An abandoned session expires, so it is safe to start another.
     session <- postUploadSession("Create", "start the upload", c("UploadUrl", "SessionId"), agent.token,
                                  list(OriginalFileName = upload.name), repeatable = TRUE)
     uploadFileInBlocks(filename, session$UploadUrl, session$LeaseId,
                        guess_type(upload.name, empty = "application/octet-stream"))
-    # This closes the session, so repeating it could fail even if the first attempt had succeeded.
+    # Finishing closes the session. A retry could fail after a successful first attempt.
     upload <- postUploadSession("KeepUpload", "finish the upload", "UploadId", agent.token,
                                 list(SessionId = session$SessionId), repeatable = FALSE)
     upload$UploadId
@@ -698,7 +696,7 @@ requestWithRetry <- function(verb, uri, ..., repeatable)
     res
 }
 
-#' Seconds to wait before the next attempt: Retry-After if it is a number of seconds, up to a minute, or else 1, 2, 4...
+#' Caps a nonnegative Retry-After delay at 60 seconds. Otherwise waits 1, 2, 4, ... seconds.
 #'
 #' @noRd
 getRetryDelay <- function(res, attempt)
@@ -763,11 +761,11 @@ checkUploadResponse <- function(res, stage, agent.token = "")
     if (status %in% c(200L, 201L))
         return(invisible())
 
-    # Only Displayr's reasons for refusing a request (below 500) are shown. Storage errors can describe the signed URL.
+    # Show plain-text reasons from Displayr API responses below HTTP 500. Storage errors can expose the signed URL.
     reason <- if (nzchar(agent.token) && status < 500L) getPlainTextReason(res, agent.token) else ""
     if (!nzchar(reason))
         reason <- switch(as.character(status),
-            "401" = "Displayr did not accept the agent token for this Chat turn.",
+            "401" = "The upload request could not be authenticated.",
             "403" = ,
             "404" = ,
             "410" = ,

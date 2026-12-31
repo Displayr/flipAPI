@@ -87,7 +87,8 @@ test_that("QUpload requires an agent token before making a request", {
     localGlobal("agentToken", NULL)
     localGlobal("userSecrets", NULL)
     local_mocked_bindings(VERB = function(...) fail("Unexpected request"))
-    expect_error(QUpload(localUploadFile()), "R code run by the Displayr AI assistant during a Chat turn")
+    expect_error(QUpload(localUploadFile()),
+                 "No Displayr agent token was found. QUpload requires a token with write access.", fixed = TRUE)
 })
 
 test_that("QUpload checks the file before making a request", {
@@ -164,7 +165,7 @@ test_that("QUpload retries every stage after a rate limit, but only starting and
     expect_identical(stagesOf(requests()), c("Create", "block", "blocklist", "KeepUpload"))
 })
 
-test_that("QUpload sends nothing more when the first reply lacks a field that it needs", {
+test_that("QUpload stops when the session reply is missing a required field", {
     localGlobal("agentToken", "test-agent-token")
     for (reply in c("{\"UploadUrl\": \"unused\"}", "{\"SessionId\": \"unused\"}",
                     "{\"UploadUrl\": \"unused\", \"SessionId\": null}"))
@@ -191,7 +192,7 @@ test_that("A connection error is retried only when the request is repeatable", {
     expect_identical(attempts, 1L + MAX.UPLOAD.ATTEMPTS)
 })
 
-test_that("Retries wait as long as the server asks, up to a minute", {
+test_that("Retries honor numeric Retry-After delays up to a minute", {
     response <- function(retry.after) list(headers = list("retry-after" = retry.after))
     expect_identical(getRetryDelay(response("20"), 1L), 20)
     expect_identical(getRetryDelay(response("3600"), 1L), 60)
@@ -203,6 +204,8 @@ test_that("QUpload names the failed stage without exposing secrets", {
     localGlobal("agentToken", "test-agent-token")
     cases <- list(
         list(stage = "Create", status = 403L, error = "start the upload. HTTP status 403: Reason for [redacted]"),
+        list(stage = "block", status = 401L,
+             error = "send the file. HTTP status 401: The upload request could not be authenticated."),
         list(stage = "block", status = 403L, error = "send the file. HTTP status 403: Displayr refused access"),
         list(stage = "blocklist", status = 413L, error = "send the file. HTTP status 413: The file is too large"),
         list(stage = "KeepUpload", status = 400L, error = "finish the upload. HTTP status 400: Reason for [redacted]"),
